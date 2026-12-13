@@ -157,6 +157,14 @@ be present.
 
 * `:uid_attribute` - Attribute that uniquely identifies the user. If unset, the name identifier returned by the IdP is used.
 
+* `:store_request_id` - A callable that receives the ID of each AuthnRequest and the current Rack request
+  during the request phase. Use it to store the ID for `:expected_request_id`. Optional.
+
+* `:expected_request_id` - A callable that receives the current Rack request during the callback phase and
+  returns the ID of the AuthnRequest that the response must answer. The ID is passed to ruby-saml as
+  `matches_request_id`, so a response with a different `InResponseTo` fails. If the callable returns `nil`
+  or an empty string, the callback fails. See "Request ID tracking" below. Optional.
+
 * See the `OneLogin::RubySaml::Settings` class in the [Ruby SAML gem](https://github.com/onelogin/ruby-saml) for additional supported options.
 
 ## IdP Metadata
@@ -179,6 +187,35 @@ use OmniAuth::Strategies::SAML,
 ```
 
 See the [Ruby SAML gem's README](https://github.com/onelogin/ruby-saml#metadata-based-configuration) for more details.
+
+## Request ID tracking
+
+By default the strategy does not check which AuthnRequest a response answers. To check it, store the
+ID with `:store_request_id` and return it with `:expected_request_id`.
+
+The IdP sends the response with a cross-site POST. Browsers do not send cookies with `SameSite=Lax` or
+`SameSite=Strict` on that POST, so the default Rails session is empty in the callback. Store the ID in a
+short-lived cookie with `SameSite=None; Secure` instead. In Rails:
+
+```ruby
+Rails.application.config.middleware.use OmniAuth::Builder do
+  provider :saml,
+    # ... other options
+    store_request_id: lambda { |request_id, request|
+      ActionDispatch::Request.new(request.env).cookie_jar.encrypted[:saml_request_id] = {
+        value: request_id, expires: 10.minutes, httponly: true, secure: true, same_site: :none
+      }
+    },
+    expected_request_id: lambda { |request|
+      cookies = ActionDispatch::Request.new(request.env).cookie_jar
+      cookies.encrypted[:saml_request_id].tap { cookies.delete(:saml_request_id) }
+    }
+end
+```
+
+A cookie can be copied and sent again. So that each request ID can be answered only once, also save
+the ID on the server in `:store_request_id`, and delete it in `:expected_request_id`. Return `nil` if
+it was already deleted.
 
 ## Devise Integration
 
