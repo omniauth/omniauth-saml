@@ -187,6 +187,26 @@ describe OmniAuth::Strategies::SAML, :type => :strategy do
         expect(query['SigAlg']).to eq XMLSecurity::Document::RSA_SHA256
       end
     end
+
+    context 'with :store_request_id' do
+      let(:stored) { [] }
+
+      before do
+        saml_options[:compress_request] = false
+        saml_options[:store_request_id] = proc { |request_id, request| stored << [request_id, request] }
+      end
+
+      it 'passes the ID of the AuthnRequest it sends, and the request' do
+        post '/auth/saml'
+
+        query = Rack::Utils.parse_query URI.parse(last_response.location).query
+        authn_request = REXML::Document.new(Base64.decode64(query['SAMLRequest']))
+
+        expect(stored.size).to eq 1
+        expect(stored.first[0]).to eq authn_request.root.attributes['ID']
+        expect(stored.first[1]).to be_a Rack::Request
+      end
+    end
   end
 
   describe 'POST /auth/saml/callback' do
@@ -240,6 +260,45 @@ describe OmniAuth::Strategies::SAML, :type => :strategy do
       let(:params) { {} }
 
       it { is_expected.to fail_with(:invalid_ticket) }
+    end
+
+    context "with :expected_request_id" do
+      let(:expected_request_id) { "_5ad34590-0c12-0130-2b62-109add67ce12" }
+
+      before :each do
+        saml_options[:expected_request_id] = proc { |_request| expected_request_id }
+      end
+
+      context "when the response answers that request" do
+        it { is_expected.not_to fail_with(:invalid_ticket) }
+      end
+
+      context "when the response answers a different request" do
+        let(:expected_request_id) { "_00000000-0000-0000-0000-000000000000" }
+
+        it { is_expected.to fail_with(:invalid_ticket) }
+      end
+
+      context "when no request is pending" do
+        let(:expected_request_id) { nil }
+
+        it { is_expected.to fail_with(:invalid_ticket) }
+      end
+
+      context "when the request ID is blank" do
+        let(:expected_request_id) { "" }
+
+        it { is_expected.to fail_with(:invalid_ticket) }
+      end
+
+      it "passes the request" do
+        received = nil
+        saml_options[:expected_request_id] = proc { |request| received = request; expected_request_id }
+
+        post_callback_response
+
+        expect(received.params["SAMLResponse"]).to eq params["SAMLResponse"]
+      end
     end
 
     context "when there is no name id in the XML" do

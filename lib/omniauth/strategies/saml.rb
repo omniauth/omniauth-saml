@@ -50,9 +50,12 @@ module OmniAuth
       option :slo_relay_state_validator, DEFAULT_SLO_RELAY_STATE_VALIDATOR
       option :uid_attribute
       option :idp_slo_session_destroy, proc { |_env, session| session.clear }
+      option :store_request_id
+      option :expected_request_id
 
       def request_phase
         authn_request = OneLogin::RubySaml::Authrequest.new
+        options.store_request_id.call(authn_request.uuid, request) if options.store_request_id
 
         with_settings do |settings|
           redirect(authn_request.create(settings, additional_params_for_authn_request))
@@ -62,8 +65,19 @@ module OmniAuth
       def callback_phase
         raise OmniAuth::Strategies::SAML::ValidationError.new("SAML response missing") unless request.params["SAMLResponse"]
 
+        response_options = options_for_response_object
+
+        if options.expected_request_id
+          # ruby-saml skips the InResponseTo check when matches_request_id is nil,
+          # so a missing ID must fail here instead of disabling the check.
+          request_id = options.expected_request_id.call(request)
+          raise OmniAuth::Strategies::SAML::ValidationError.new("SAML response does not answer a pending AuthnRequest") if request_id.to_s.empty?
+
+          response_options[:matches_request_id] = request_id
+        end
+
         with_settings do |settings|
-          handle_response(request.params["SAMLResponse"], options_for_response_object, settings) do
+          handle_response(request.params["SAMLResponse"], response_options, settings) do
             super
           end
         end
